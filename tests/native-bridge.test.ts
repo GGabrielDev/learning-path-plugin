@@ -10,13 +10,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { runAgentLoop, type AgentTool } from "@earendil-works/pi-agent-core";
 import type { ChatRecord } from "learnharness-plugin-api";
 import { openLearningPathStore } from "../src/store.ts";
 import { ITEM_ID_2, ITEM_ID_3, ITEM_ID_4, makeItem, makePath, AT } from "./fixtures.ts";
 import { createHost } from "./host.ts";
 import type { TestHost } from "./host.ts";
 import { NATIVE_BRIDGE_INSTRUCTIONS } from "../src/native-bridge.ts";
+import { MAX_WORKSPACE_ITEM_TITLE_LENGTH } from "../src/domain.ts";
 import { LEARNING_PATH_TOOL_NAMES } from "../src/tool-names.ts";
 
 function chat(id: string, kind: "teach" | "practice" = "teach", title = id): ChatRecord {
@@ -598,6 +599,114 @@ test("the workspace read tool reads source items from the library, and stops for
     host.removeChat("chat-skill");
     const afterDelete = await runTool(tools, "learning_path_read_workspace_item", { itemId: sourceItem.id });
     assert.match(afterDelete.text, /no longer exists/);
+  } finally {
+    close(host, directory);
+  }
+});
+
+test("optional native tool strings normalize blanks and validate nonblank values", async () => {
+  const { host, directory } = hostWithPath([chat("chat-1")]);
+  try {
+    const tools = host.nativeTools("chat-1", "teacher");
+    const cases = [
+      { tool: "learning_path_update_progress", field: "artifactNote", max: 2000, args: { progression: "in_progress" } },
+      { tool: "learning_path_log_error", field: "upstreamNodeId", max: 128, args: { category: "cue_failure", summary: "A failure" } },
+      { tool: "learning_path_save_artifact", field: "title", max: MAX_WORKSPACE_ITEM_TITLE_LENGTH, args: { content: "An artifact" } },
+    ];
+    for (const { tool, field, max, args } of cases) {
+      for (const value of [undefined, null, "", "  \n\t "]) {
+        const result = await runTool(tools, tool, { ...args, [field]: value });
+        assert.equal(result.isError, false, `${field}=${JSON.stringify(value)}: ${result.text}`);
+        if (field === "artifactNote") assert.equal(result.details.artifactNote, undefined);
+        if (field === "upstreamNodeId") assert.equal(result.details.nodeId, "n-concept");
+        if (field === "title") assert.match(result.details.itemTitle as string, /^Node n-concept — /);
+      }
+      for (const value of [42, false, {}, [], "x".repeat(max + 1)]) {
+        const result = await runTool(tools, tool, { ...args, [field]: value });
+        assert.equal(result.isError, true, `${field}=${JSON.stringify(value)} should fail`);
+        assert.match(result.text, typeof value === "string" ? /must be at most/ : /must be a string/);
+      }
+    }
+    const progress = await runTool(tools, "learning_path_update_progress", {
+      progression: "consolidated", artifactNote: "  A note  ",
+    });
+    assert.equal(progress.details.artifactNote, "A note");
+    const upstream = await runTool(tools, "learning_path_log_error", {
+      category: "cue_failure", summary: "A failure", upstreamNodeId: "  n-holistic  ",
+    });
+    assert.equal(upstream.isError, false);
+    assert.equal(upstream.details.nodeId, "n-holistic");
+    const invalidUpstream = await runTool(tools, "learning_path_log_error", {
+      category: "cue_failure", summary: "A failure", upstreamNodeId: "n-checkpoint",
+    });
+    assert.equal(invalidUpstream.isError, true);
+    assert.match(invalidUpstream.text, /not an interleaved earlier node/);
+    const title = await runTool(tools, "learning_path_save_artifact", { title: "  My title  ", content: "An artifact" });
+    assert.equal(title.details.itemTitle, "My title");
+    const nodes = savedPath(directory).modules[0]!.nodes;
+    assert.equal(nodes.find((node) => node.id === "n-concept")!.artifactNote, "A note");
+    assert.equal(nodes.find((node) => node.id === "n-concept")!.errors.length, 4);
+    assert.equal(nodes.find((node) => node.id === "n-holistic")!.errors.at(-1)!.category, "cue_failure");
+    const omitted = await runTool(tools, "learning_path_update_progress", { progression: "in_progress", artifactNote: " " });
+    assert.equal(omitted.isError, false);
+    assert.equal(savedPath(directory).modules[0]!.nodes.find((node) => node.id === "n-concept")!.artifactNote, "A note");
+    const required = await runTool(tools, "learning_path_log_error", { category: "cue_failure", summary: " " });
+    assert.match(required.text, /summary must not be blank/);
+  } finally {
+    close(host, directory);
+  }
+});
+
+test("agent dispatch prepares optional text before schema validation and coercion", async () => {
+  const { host, directory } = hostWithPath([chat("chat-1")]);
+  try {
+    const tools = host.nativeTools("chat-1", "teacher");
+    async function dispatch(name: string, args: Record<string, unknown>) {
+      let turn = 0;
+      const stream = () => {
+        const message = {
+          role: "assistant", content: turn++ === 0 ? [{ type: "toolCall", id: "call-1", name, arguments: args }] : [{ type: "text", text: "done" }],
+          api: "test", provider: "test", model: "test", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: turn === 1 ? "toolUse" : "stop", timestamp: Date.now(),
+        };
+        return { async *[Symbol.asyncIterator]() {}, result: async () => message };
+      };
+      const messages = await runAgentLoop(
+        [{ role: "user", content: "test", timestamp: Date.now() }],
+        { messages: [], tools },
+        { model: { provider: "test" }, convertToLlm: (messages: unknown) => messages } as never,
+        async () => {}, undefined, stream as never,
+      );
+      const result = messages.find((message) => message.role === "toolResult");
+      assert.ok(result && result.role === "toolResult");
+      return result;
+    }
+    const first = await dispatch("learning_path_update_progress", { progression: "consolidated", artifactNote: " existing " });
+    assert.equal(first.isError, false);
+    for (const value of [null, "", " ".repeat(3000)]) {
+      assert.equal((await dispatch("learning_path_update_progress", { progression: "in_progress", artifactNote: value })).isError, false);
+      const logged = await dispatch("learning_path_log_error", { category: "cue_failure", summary: "test", upstreamNodeId: value });
+      assert.equal(logged.isError, false);
+      const saved = await dispatch("learning_path_save_artifact", { content: "test", title: value });
+      assert.equal(saved.isError, false);
+      assert.match(JSON.stringify(saved.content), /Node n-concept/);
+    }
+    assert.equal(savedPath(directory).modules[0]!.nodes.find((node) => node.id === "n-concept")!.artifactNote, "existing");
+    for (const [name, field, args] of [
+      ["learning_path_update_progress", "artifactNote", { progression: "in_progress" }],
+      ["learning_path_log_error", "upstreamNodeId", { category: "cue_failure", summary: "test" }],
+      ["learning_path_save_artifact", "title", { content: "test" }],
+    ] as const) {
+      for (const value of [42, false, {}, []]) {
+        const result = await dispatch(name, { ...args, [field]: value });
+        assert.equal(result.isError, true);
+        assert.match(JSON.stringify(result.content), /must be a string/);
+      }
+    }
+    const padded = await dispatch("learning_path_save_artifact", { title: `  ${"x".repeat(MAX_WORKSPACE_ITEM_TITLE_LENGTH)}  `, content: "test" });
+    assert.equal(padded.isError, false);
+    const oversized = await dispatch("learning_path_save_artifact", { title: "x".repeat(MAX_WORKSPACE_ITEM_TITLE_LENGTH + 1), content: "test" });
+    assert.equal(oversized.isError, true);
   } finally {
     close(host, directory);
   }

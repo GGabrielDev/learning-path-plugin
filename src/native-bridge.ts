@@ -64,6 +64,7 @@ export const NATIVE_BRIDGE_INSTRUCTIONS = [
   "If learning_path_get_brief is not in your current tool set, ignore this entire section and follow your normal instructions.",
   "",
   "When the tools are present:",
+  "- Omit optional fields when they are not needed; do not fill them with blank strings.",
   "- Call learning_path_get_brief before teaching so the node goal, canonical source anchor, micro-priming hook, meso-interleaving callbacks, unresolved watchpoints and artifact configuration shape this session. Stay inside that anchor and notation.",
   "- Call learning_path_update_progress when the learner's status genuinely changes: in_progress while understanding is forming, consolidated only when they can reconstruct, apply and connect the idea. Include an artifactNote only when the artifact was actually produced.",
   "- Call learning_path_log_error for each diagnosed cognitive root cause (misconception, discrimination_error, prerequisite_gap, procedural_slip, cue_failure). Use upstreamNodeId only when the failure belongs to an interleaved earlier node.",
@@ -119,6 +120,21 @@ function readTrimmedText(value: unknown, field: string, max: number): string {
   if (text.length === 0) throw new Error(`${field} must not be blank.`);
   if (text.length > max) throw new Error(`${field} must be at most ${max} characters.`);
   return text;
+}
+
+function optionalTrimmedText(value: unknown, field: string, max: number): string | undefined {
+  if (value == null || (typeof value === "string" && value.trim().length === 0)) return undefined;
+  return readTrimmedText(value, field, max);
+}
+
+/** Heal optional model arguments before the host validates and coerces the schema. */
+function prepareOptionalText(args: unknown, field: string, max: number): JsonRecord {
+  const record = readObject(args);
+  const text = optionalTrimmedText(record[field], field, max);
+  const prepared = { ...record };
+  if (text === undefined) delete prepared[field];
+  else prepared[field] = text;
+  return prepared;
 }
 
 function readEnum<T extends string>(value: unknown, allowed: readonly T[], field: string): T {
@@ -266,6 +282,7 @@ function progressTool(
 ): AgentTool {
   return {
     name: "learning_path_update_progress",
+    prepareArguments: (args) => prepareOptionalText(args, "artifactNote", 2000) as never,
     label: "Update node progress",
     description:
       "Record the learner's progression on this session's node: in_progress or consolidated. " +
@@ -301,10 +318,7 @@ function progressTool(
           ["in_progress", "consolidated"] as const,
           "progression",
         );
-        const artifactNote =
-          params.artifactNote === undefined
-            ? undefined
-            : readTrimmedText(params.artifactNote, "artifactNote", 2000);
+        const artifactNote = optionalTrimmedText(params.artifactNote, "artifactNote", 2000);
         const previous = located.node.progression;
         const now = new Date().toISOString();
         const next = updateNodeProgress(
@@ -345,6 +359,7 @@ function logErrorTool(
 ): AgentTool {
   return {
     name: "learning_path_log_error",
+    prepareArguments: (args) => prepareOptionalText(args, "upstreamNodeId", 128) as never,
     label: "Log a cognitive error",
     description:
       "Record one diagnosed cognitive error in this node's Error Ledger by root-cause category. " +
@@ -382,8 +397,8 @@ function logErrorTool(
         const category = readEnum(params.category, ERROR_CATEGORIES, "category");
         const summary = readTrimmedText(params.summary, "summary", 2000);
         let target = located.node;
-        if (params.upstreamNodeId !== undefined) {
-          const upstreamId = readTrimmedText(params.upstreamNodeId, "upstreamNodeId", 128);
+        const upstreamId = optionalTrimmedText(params.upstreamNodeId, "upstreamNodeId", 128);
+        if (upstreamId !== undefined) {
           if (!located.node.interleavesNodeIds.includes(upstreamId)) {
             return errorResult(
               `"${upstreamId}" is not an interleaved earlier node of "${located.node.title}". ` +
@@ -639,6 +654,7 @@ function saveArtifactTool(
 ): AgentTool {
   return {
     name: "learning_path_save_artifact",
+    prepareArguments: (args) => prepareOptionalText(args, "title", MAX_WORKSPACE_ITEM_TITLE_LENGTH) as never,
     label: "Save the produced artifact",
     description:
       "Save this session's produced generative artifact (the full text, Markdown verbatim) as a session_artifact " +
@@ -673,10 +689,8 @@ function saveArtifactTool(
         const artifact = resolveNodeArtifact(located.path, located.node, options.store.settings());
         const catalog = artifactCatalogEntry(artifact.type);
         const defaultTitle = `${located.node.title} — ${catalog.label}`;
-        const title =
-          params.title === undefined
-            ? defaultTitle.slice(0, MAX_WORKSPACE_ITEM_TITLE_LENGTH)
-            : readTrimmedText(params.title, "title", MAX_WORKSPACE_ITEM_TITLE_LENGTH);
+        const title = optionalTrimmedText(params.title, "title", MAX_WORKSPACE_ITEM_TITLE_LENGTH)
+          ?? defaultTitle.slice(0, MAX_WORKSPACE_ITEM_TITLE_LENGTH);
         const item = options.store.saveWorkspaceItem(
           located.path.id,
           {
