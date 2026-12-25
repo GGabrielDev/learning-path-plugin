@@ -135,7 +135,7 @@ test("create choice is enabled only for a likely-ready unlinked teaching lesson"
   }
 });
 
-test("create choice is disabled when linked, not ready, or setting-off", async () => {
+test("create choice is disabled when linked, busy, or setting-off", async () => {
   const linkedFixture = createViewFixture({ paths: [makePath()], settings: { artifactDefaults: {}, chatToPathEnabled: true } });
   try {
     registerSessionActions(linkedFixture.context);
@@ -148,7 +148,7 @@ test("create choice is disabled when linked, not ready, or setting-off", async (
   const notReadyFixture = createViewFixture({ settings: { artifactDefaults: {}, chatToPathEnabled: true } });
   try {
     registerSessionActions(notReadyFixture.context);
-    await openMenu(notReadyFixture, "chat-free", "teaching", { phase: "plan" });
+    await openMenu(notReadyFixture, "chat-free", "teaching", { busy: true });
     assert.equal(button(notReadyFixture, "Create a Path from This Lesson…").props.disabled, true);
   } finally {
     notReadyFixture.restore();

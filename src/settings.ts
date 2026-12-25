@@ -727,6 +727,8 @@ export function mountSettingsPage(
     dialogs.length = 0;
     clearArchitect();
     clearPaths();
+    artifactRows?.dispose();
+    artifactRows = null;
     chatRows?.dispose();
     chatRows = null;
     graphRows?.dispose();

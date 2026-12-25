@@ -3,7 +3,7 @@
  * The host exposes one top-bar placement per action, so the plugin keeps the
  * chrome compact and puts parent navigation, attachment, and lesson handoff
  * choices in one plugin-owned dialog. The host supplies a fresh session view
- * snapshot for each invocation; readiness is deliberately only a heuristic.
+ * snapshot for each invocation; learner intent, not phase, determines whether the lesson is finished.
  */
 import type { PluginActionContext, PluginFrontendContext } from "learnharness-plugin-api";
 import { createSessionLauncher } from "./session-launcher.ts";
@@ -15,12 +15,10 @@ export interface SessionActionOptions {
   readonly launcher?: SessionLauncher;
 }
 
-function likelyReadyForPath(context: PluginActionContext): boolean {
+function availableForPath(context: PluginActionContext): boolean {
   return context.surface === "session" &&
     context.kind === "teaching" &&
-    !context.view.busy &&
-    context.view.status === "ready" &&
-    context.view.phase === "teach";
+    !context.view.busy;
 }
 
 export function registerSessionActions(
@@ -40,7 +38,7 @@ export function registerSessionActions(
           launcher,
           chatId: context.sessionId,
           kind: context.kind,
-          likelyReady: likelyReadyForPath(context),
+          available: availableForPath(context),
           signal: ctx.signal,
         });
       },

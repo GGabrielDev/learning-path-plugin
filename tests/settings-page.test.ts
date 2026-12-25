@@ -332,3 +332,16 @@ test("graph toggle is disabled while its save is in flight", async () => {
     fixture.restore();
   }
 });
+
+test("settings teardown disposes artifact and chat setting rows", async () => {
+  const fixture = createViewFixture();
+  try {
+    const dispose = mountSettingsPage(fixture.context, fixture.root, fixture.context.signal);
+    await fixture.flush();
+    const artifacts = liveRows(fixture, "artifact-concept");
+    const chat = liveRows(fixture, "chat-to-path-enabled");
+    dispose();
+    assert.equal(artifacts.disposed, 1);
+    assert.equal(chat.disposed, 1);
+  } finally { fixture.restore(); }
+});

@@ -87,7 +87,7 @@ export interface LearningPathMenuOptions {
   readonly chatId: string;
   readonly kind: ChildSessionKind;
   /** Heuristic from the fresh native action context, never a completion claim. */
-  readonly likelyReady: boolean;
+  readonly available: boolean;
   readonly signal: AbortSignal;
 }
 
@@ -129,12 +129,12 @@ export function openLearningPathMenuDialog(
         loading.remove();
         const linked = parentResult.link !== null;
         const enabled = settingsResult.settings.chatToPathEnabled === true;
-        const ready = options.kind === "teaching" && options.likelyReady;
+        const ready = options.kind === "teaching" && options.available;
         const createDisabled = linked || !enabled || !ready;
 
         root.append(element(document, "p", "lp-muted", ready
-          ? "This Teaching lesson appears ready for a Learning Path handoff."
-          : "Create-from-lesson is available only for an idle Teaching lesson in the teaching phase."));
+          ? "Choose when you are ready to use this Teaching chat as background."
+          : "Create-from-lesson is available only for an idle Teaching chat."));
         if (linked) {
           root.append(element(document, "p", "lp-muted", `This session is already linked to "${parentResult.link!.nodeTitle}" in "${parentResult.link!.pathTitle}".`));
         }
@@ -415,25 +415,23 @@ function openCreatePathFromChatDialog(ctx: PluginFrontendContext, chatId: string
           root.append(element(document, "p", "lp-muted", "This chat is still busy. Wait for it to become idle, then try again."));
           return cleanup;
         }
-        let summary: HTMLTextAreaElement | null = null;
         if (preview.outline) {
           root.append(element(document, "h3", "lp-settings-subheading", "Saved plan outline"));
           root.append(element(document, "p", "lp-muted", `${preview.outline}${preview.truncated ? " (truncated)" : ""}`));
-        } else {
-          root.append(element(document, "p", "lp-muted", "No saved plan outline is ready. Add a short summary of the background you want to bring, or cancel."));
-          const field = element(document, "label", "lp-field");
-          summary = element(document, "textarea");
-          summary.maxLength = CHAT_PATH_SUMMARY_MAX;
-          summary.rows = 3;
-          field.append(element(document, "span", "lp-field-label", "Short summary"), summary);
-          root.append(field);
         }
+        root.append(element(document, "p", "lp-muted", "The saved plan does not establish whether the lesson is complete. Add a short summary of the background you want to bring, or cancel."));
+        const field = element(document, "label", "lp-field");
+        const summary = element(document, "textarea");
+        summary.maxLength = CHAT_PATH_SUMMARY_MAX;
+        summary.rows = 3;
+        field.append(element(document, "span", "lp-field-label", "Short summary"), summary);
+        root.append(field);
         root.append(element(document, "p", "lp-muted", "If you are ready to build on this chat, confirm to open an unsent Architect draft. The outline does not indicate completion or mastery."));
         const buttonHost = element(document, "span", "lp-button-host");
         root.append(buttonHost);
         let unavailable = false;
         let checking = false;
-        const hasBackground = () => Boolean(preview.outline || summary?.value?.trim());
+        const hasBackground = () => Boolean(summary.value.trim());
         const updateButton = () => confirm.update({ disabled: checking || unavailable || !hasBackground() });
         const confirm = ctx.ui.mountButton(buttonHost, {
           label: "Review in Path Architect",
@@ -442,7 +440,7 @@ function openCreatePathFromChatDialog(ctx: PluginFrontendContext, chatId: string
           disabled: !hasBackground(),
           onClick: async () => {
             if (!live() || checking || unavailable || !hasBackground()) return;
-            const background = preview.outline ?? summary?.value?.trim().slice(0, CHAT_PATH_SUMMARY_MAX);
+            const background = summary.value.trim().slice(0, CHAT_PATH_SUMMARY_MAX);
             checking = true;
             error.hidden = true;
             updateButton();
@@ -468,7 +466,7 @@ ${background}`);
           },
         }, { signal: contentSignal });
         handles.push(confirm);
-        summary?.addEventListener("input", updateButton);
+        summary.addEventListener("input", updateButton);
         handles.push(ctx.ui.mountButton(buttonHost, {
           label: "Cancel", variant: "outline", size: "sm", onClick: () => dialog.dispose(),
         }, { signal: contentSignal }));

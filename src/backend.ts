@@ -19,7 +19,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatPathPreview } from "./session-types.ts";
-import { CHAT_PATH_ARCHITECT_ID, reviewableChatPath } from "./chat-to-path.ts";
+import { CHAT_PATH_ANSWER_PREFIX, CHAT_PATH_ARCHITECT_ID, hasChatPathFollowUpAnswer, reviewableChatPath } from "./chat-to-path.ts";
 import type {
   ModelCatalogResponse,
   PluginAgentDefinition,
@@ -1472,10 +1472,14 @@ export function activate(ctx: PluginBackendContext, options: BackendActivationOp
     const text = readText(value.text, "text", { max: MAX_MESSAGE_CHARS });
     if (text.trim().length === 0) throw new Error("text must not be blank.");
     const requestId = readRequestId(value.requestId);
-    if (ctx.agents.get(id).definitionId === ARCHITECT_DEFINITION_ID) activeChatId = id;
+    const before = ctx.agents.get(id);
+    if (before.definitionId === ARCHITECT_DEFINITION_ID) activeChatId = id;
+    const userTurns = before.messages.filter((message) => message.role === "user").length;
+    const sentText = before.definitionId === CHAT_PATH_ARCHITECT_ID && userTurns >= 1 && !hasChatPathFollowUpAnswer(before) && value.followUpAnswer === true
+      ? CHAT_PATH_ANSWER_PREFIX + text : text;
     watch(id);
     debug("architect.send.request", { id, requestId, characters: text.length });
-    const conversation = await ctx.agents.send(id, text, { requestId, purpose: "user" });
+    const conversation = await ctx.agents.send(id, sentText, { requestId, purpose: "user" });
     debug("architect.send.accepted", { id, status: conversation.status });
     emit(EVENT_ARCHITECT_CHANGED, {
       id: conversation.id,

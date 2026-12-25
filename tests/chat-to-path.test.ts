@@ -22,7 +22,7 @@ function attachContext(kind: "teaching" | "practice"): PluginActionContext {
   return { placement: "top-bar", surface: "session", sessionId: chat.id, kind, surfaceTarget: {} as never, view: {} as never };
 }
 
-test("unified Learning Path action keeps create disabled until a ready unlinked Teaching chat", async () => {
+test("unified Learning Path action allows an idle unlinked Teaching chat in any phase", async () => {
   const fixture = createViewFixture({ settings: { artifactDefaults: {}, chatToPathEnabled: true } });
   const backend = createHost({ chats: [chat] });
   try {
@@ -42,7 +42,7 @@ test("unified Learning Path action keeps create disabled until a ready unlinked 
     assert.equal(button("Create a Path from This Lesson…")!.props.disabled, true);
     fixture.findLast("openDialog", (entry) => !entry.disposed).handle.dispose();
     await open("teaching", { ...view, phase: "plan" });
-    assert.equal(button("Create a Path from This Lesson…")!.props.disabled, true);
+    assert.equal(button("Create a Path from This Lesson…")!.props.disabled, false);
     fixture.findLast("openDialog", (entry) => !entry.disposed).handle.dispose();
     await open("teaching");
     assert.equal(button("Create a Path from This Lesson…")!.props.disabled, false);
@@ -182,4 +182,55 @@ test("chat-origin tools stage only; follow-up and an explicit approval of the di
     fixture.restore();
     backend.close();
   }
+});
+
+test("even a populated saved tree requires a learner summary when completeness is unknown", async () => {
+  const fixture = createViewFixture({ settings });
+  const backend = createHost({ chats: [{ ...chat, tree: { version: 1, nodes: [
+    { id: "a", title: "First topic" }, { id: "b", title: "Pending topic" },
+  ], edges: [] } }] });
+  try {
+    await backend.call("settings.save", settings);
+    const call = fixture.context.call.bind(fixture.context);
+    fixture.context.call = (name, input) => name === "sessions.toPathPreview" ? backend.call(name, input) : call(name, input);
+    registerSessionActions(fixture.context);
+    const action = fixture.actions.find((entry) => entry.id === "lp-learning-path")!;
+    await action.run({ placement: "top-bar", surface: "session", sessionId: chat.id, kind: "teaching", surfaceTarget: {} as never, view: { busy: false, status: "ready", phase: "teach" } as never });
+    await fixture.flush();
+    await fixture.findLast("mountButton", (entry) => entry.props.label === "Create a Path from This Lesson…").props.onClick();
+    await fixture.flush();
+    const dialog = fixture.findLast("openDialog", (entry) => entry.props.title === "Create a Learning Path from This Chat");
+    const root = dialog.contentContainer!;
+    assert.match(root.textContent ?? "", /Pending topic/);
+    const confirm = fixture.findLast("mountButton", (entry) => entry.props.label === "Review in Path Architect");
+    assert.equal(confirm.props.disabled, true);
+    const summary = root.querySelector("textarea")!;
+    assert.ok(summary);
+    summary.value = "Studied the first topic; the second remains pending.";
+    fire(summary, "input");
+    assert.equal(confirm.props.disabled, false);
+    await confirm.props.onClick();
+    const target = consumePathHubTarget();
+    assert.equal(target?.kind, "chat-draft");
+    assert.match(JSON.stringify(target), /Studied the first topic/);
+    assert.doesNotMatch(JSON.stringify(target), /Pending topic/);
+  } finally {
+    clearPathHubTarget(); fixture.restore(); backend.close();
+  }
+});
+
+test("a premature proposal and an unmarked second message cannot unlock approval", async () => {
+  const { reviewableChatPath, CHAT_PATH_ANSWER_PREFIX } = await import("../src/chat-to-path.ts");
+  const make = (messages: unknown[]) => ({ definitionId: CHAT_PATH_ARCHITECT_ID, status: "idle", messages }) as Parameters<typeof reviewableChatPath>[0];
+  const user = (content: string) => ({ role: "user", content });
+  const stage = (toolCallId: string) => ({ role: "toolResult", toolName: "save_learning_path", toolCallId, isError: false, details: { path: proposal, baseRevision: null } });
+  assert.equal(reviewableChatPath(make([user("background"), stage("early"), user("unrelated"), stage("still-early")])), null);
+  assert.equal(reviewableChatPath(make([user("background"), stage("early"), user(CHAT_PATH_ANSWER_PREFIX + "  "), stage("blank")])), null);
+  assert.equal(reviewableChatPath(make([user("background"), stage("early"), user(CHAT_PATH_ANSWER_PREFIX + "I want to study circuits"), stage("valid")]))?.toolCallId, "valid");
+  assert.equal(reviewableChatPath(make([
+    user("background"),
+    stage("early"),
+    { role: "user", content: [{ type: "text", text: CHAT_PATH_ANSWER_PREFIX + "I want to study circuits" }] },
+    stage("array-valid"),
+  ]))?.toolCallId, "array-valid");
 });

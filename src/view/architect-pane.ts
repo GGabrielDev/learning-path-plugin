@@ -12,7 +12,7 @@
  */
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ArchitectProgress } from "../topics.ts";
-import { CHAT_PATH_ARCHITECT_ID, CHAT_PATH_FOLLOW_UP, reviewableChatPath } from "../chat-to-path.ts";
+import { CHAT_PATH_ARCHITECT_ID, CHAT_PATH_FOLLOW_UP, hasChatPathFollowUpAnswer, reviewableChatPath } from "../chat-to-path.ts";
 import { formatSourceAnchor } from "../domain.ts";
 import type { LearningPath } from "../domain.ts";
 import type {
@@ -432,7 +432,7 @@ export function createArchitectPane(
     reviewSection.replaceChildren();
     reviewSection.hidden = true;
     if (conversation?.definitionId !== CHAT_PATH_ARCHITECT_ID || busy()) return;
-    if (conversation.messages.filter((message) => message.role === "user").length === 1) {
+    if (conversation.messages.some((message) => message.role === "user") && !hasChatPathFollowUpAnswer(conversation)) {
       reviewSection.hidden = false;
       reviewSection.append(element(document, "p", "lp-muted", CHAT_PATH_FOLLOW_UP));
       return;
@@ -627,6 +627,9 @@ export function createArchitectPane(
       const result = await ctx.call<{ conversation: PluginAgentSnapshot }>("architect.send", {
         id: conversation.id,
         text,
+        ...(conversation.definitionId === CHAT_PATH_ARCHITECT_ID &&
+          conversation.messages.some((message) => message.role === "user") && !hasChatPathFollowUpAnswer(conversation)
+          ? { followUpAnswer: true } : {}),
         requestId: requestId(),
       });
       if (signal.aborted || disposed) return;
@@ -646,8 +649,8 @@ export function createArchitectPane(
   async function discuss(text: string): Promise<void> {
     if (signal.aborted || disposed) return;
     if (chatHandoffDraft || (conversation?.definitionId === CHAT_PATH_ARCHITECT_ID &&
-      conversation.messages.filter((message) => message.role === "user").length < 2)) {
-      error = "Finish the first two messages of this Teaching-chat handoff in the composer first.";
+      !(conversation.messages.some((message) => message.role === "user") && hasChatPathFollowUpAnswer(conversation)))) {
+      error = "Answer the Architect follow-up in the composer first.";
       renderStatus();
       return;
     }
