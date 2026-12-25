@@ -4,27 +4,72 @@ Status: proposal only. Refs #24.
 
 ## Build on Companion API v1
 
-[Companion API v1](../companion-api.md) already gives other plugins stable path and node IDs and a read-only view of Learning Path data. Keep that reader unchanged. Add an optional, versioned attachment offer format so companions can populate a list of candidate attachments without getting write access to the Learning Path store.
+[Companion API v1](../companion-api.md) already gives other plugins stable path and node IDs and a read-only view of Learning Path data. Keep that reader unchanged. Add an optional, versioned Markdown offer format so companions can propose candidate attachments without write access to the Learning Path store. Native session attachments are deferred until a public SDK API supports them.
 
 ## Example: `learnharness-wikipedia`
 
-[`learnharness-wikipedia`](https://github.com/GGabrielDev/learnharness-wikipedia) already produces Markdown attachments for ordinary LearnHarness chats. For a node on plate tectonics, it could offer an article or selected sections with their article URLs, revision links when available, and attribution. The learner previews the material in Learning Path and chooses which pieces to attach to the node. Learning Path does not perform the lookup, depend on Wikipedia, or automatically feed the material to the tutor.
+[`learnharness-wikipedia`](https://github.com/GGabrielDev/learnharness-wikipedia) already produces Markdown attachments for ordinary LearnHarness chats. It is an example producer, not a dependency. For a node on plate tectonics, it could export an article package with article links and attribution; the companion still has to implement exporting this JSON format.
 
-## Proposed first pass
+## Proposed offer format (v1)
 
-1. A companion uses the existing reader to identify a destination, then exports a bounded attachment package from its own workflow. Start with a single versioned JSON document containing the target `pathId` and `nodeId`, a producer label/ID, and Markdown entries with producer-scoped stable IDs, titles, and optional source and attribution metadata. Inline content avoids resolving companion-supplied local paths.
-2. Behind a default-off setting, Learning Path offers an explicit import and preview. It validates size, version, fields, and the target before allowing the learner to select entries. Show the destination and declared source in the preview; a producer ID in an imported document is not proof of identity.
-3. On confirmation, Learning Path checks the destination again and saves the selected items through its existing workspace operations, linked to the node. Preserve attribution and ignore exact repeats for the same destination; never silently overwrite learner-edited material. Importing does not start a session or change progress.
-4. Keep session handoff separate from import. If the public SDK supports passing selected workspace material as native attachments to a Teaching or Practice session, offer that as an explicit learner action. Otherwise ship the node attachment flow without native handoff; no private composer hooks.
+Behind a default-off setting, the learner opens a path's Workspace and selects a local JSON file exported by another tool. This is a file-based exchange, **not** a cross-plugin call or a native chat attachment.
 
-A file import is a starting point because LearnHarness plugin API v1 does not expose cross-plugin calls. A future host-mediated handoff can reuse the offer format. Neither transport should let a companion mutate Learning Path records directly or make Learning Path scan sibling directories.
+Example (IDs must name a current path and node):
 
-## What to verify before implementation is ready
+```json
+{
+  "version": 1,
+  "pathId": "my-path",
+  "nodeId": "my-node",
+  "producer": "example.wikipedia",
+  "items": [{
+    "id": "article-123",
+    "title": "Example article",
+    "markdown": "# Article\nContent...",
+    "sourceUrl": "https://en.wikipedia.org/wiki/Example",
+    "attribution": "Wikipedia contributors, CC BY-SA; see source URL for revision and authors"
+  }]
+}
+```
 
-- An example offer with Wikipedia Markdown imports to the selected node and retains the source and attribution. The node still has its imported material after the companion is disabled.
-- Cancelling or rejecting an import leaves the workspace unchanged. Invalid or oversized packages and offers for deleted nodes return actionable errors. Re-importing the same entry does not duplicate it.
-- The existing Companion API v1 reader and demo work unchanged. With the feature off, no import action appears.
+Package rules:
+- Maximum package size is 1 MiB, with at most 20 entries.
+- Inline Markdown avoids resolving companion-supplied local paths.
+- Entries require stable producer-scoped `id`, nonblank `title`, `markdown`, and nonblank `attribution`; optional `sourceUrl` must be HTTP(S).
+- Producer identity in the imported JSON is self-declared, not verified, and is shown as such in the preview.
 
-## Feedback requested
+## Destination and attribution across resync
 
-Is the node workspace the right first destination? Is explicit package import an acceptable starting point under the current SDK, or should the attachment handoff wait for a public host bridge?
+Imported entries become **node-linked notes** (`kind: "note"`, linked to the target `nodeId`), **not** `sources`, so imported material does not automatically become tutor input unless the learner explicitly treats it as such.
+
+Attribution, producer, offer item ID, and optional source URL are written directly into the editable Markdown note body. Because workspace resync (`workspace.resync`) only parses known frontmatter fields (`id`, `kind`, `title`, `addedAt`, `links`) and preserves the note body verbatim, attribution survives normal resyncs without adding new manifest or frontmatter schema fields. Notes remain learner-owned: editing or deleting that attribution block in the note also edits or removes its provenance.
+
+## Deduplication per node
+
+Each imported note receives a deterministic UUID-shaped workspace item `id` derived from `(pathId, nodeId, producer, entry.id)`. That `id` lives in the note frontmatter and manifest, so it survives workspace resyncs, title/body edits, and relinking:
+
+- Re-importing an entry with the same `(pathId, nodeId, producer, entry.id)` is reported as `existing` and skipped without overwriting, even if the offer changed or the learner edited the note.
+- Importing the same material into a **different** `nodeId` (or path) produces a different item `id` and is allowed.
+- To offer a new revision as a separate note, a producer must use a new `entry.id`; this format does not auto-update existing notes.
+- If the learner deletes an imported note, that item `id` is gone and the entry may be imported again.
+- Relinking an imported note does not change its original import `id`.
+
+## Validation and partial-batch semantics
+
+All package, destination (`pathId`/`nodeId`), and selection validation runs before any writes. Cancelling or failing validation leaves the workspace unchanged.
+
+After confirmation, the store is resynced first (so externally edited notes retain their import identities), and selected entries are written individually. The result reports one status per selected item:
+
+- `imported` — saved as a new node-linked note.
+- `existing` — skipped because the deterministic item `id` is already present.
+- `failed` — could not be written (with an error message).
+
+A failure on one entry does not roll back earlier successes. Retrying the same package reports earlier successes as `existing` and attempts failed entries again. Because the ordinary workspace store writes content files and the manifest separately rather than as a transactional batch, an interruption or filesystem error may require a workspace resync and inspection before retrying.
+
+## What to verify during implementation (#24)
+
+- With the feature setting off, no import action appears; Companion API v1 reader and demo remain unchanged.
+- Valid Wikipedia-style offer imports as node-linked notes retaining attribution and source URL across workspace resync, and remains after the companion is disabled.
+- Cancelling, invalid/oversized packages, HTTP(S)-invalid URLs, and deleted target paths/nodes fail cleanly without writes.
+- Re-importing skips existing items on the same node without overwriting learner edits, allows the same entry on another node, and allows re-import after deletion.
+- Partial-batch failure preserves earlier imports, reports per-item outcomes, and retries cleanly without duplicates.
